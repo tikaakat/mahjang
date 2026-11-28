@@ -8,9 +8,15 @@ run-name: "Publish Season${{ inputs.season && format(' {0}', inputs.season) || '
 
 on:
   # 定時公開：毎日 日本時間 7:00 に、次の季を1季出す。
-  # GitHub の定期実行は遅れることがあるので、6:17（UTC 21:17）に起動し、7:00 まで待ってから公開する。
+  # GitHub の定期実行は数時間遅れたり抜けたりすることがあるので、6:17 から何回か起動する。
+  # その日すでに公開済みなら何もしない（check ジョブ）。6:17 の回は 7:00 まで待ってから公開する。
   schedule:
-    - cron: "17 21 * * *"
+    - cron: "17 21 * * *"   # 6:17
+    - cron: "47 21 * * *"   # 6:47
+    - cron: "17 22 * * *"   # 7:17
+    - cron: "17 23 * * *"   # 8:17
+    - cron: "17 1 * * *"    # 10:17
+    - cron: "17 4 * * *"    # 13:17
   workflow_dispatch:
     inputs:
       season:
@@ -31,7 +37,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.c.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - id: c
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            TODAY=$(TZ=Asia/Tokyo date +%F)
+            DONE=$(python3 -c "import json; print(json.load(open('publish/state.json')).get('published_date', ''))")
+            PAUSED=$(python3 -c "import json; print(json.load(open('publish/state.json')).get('paused', False))")
+            if [ "$DONE" = "$TODAY" ] || [ "$PAUSED" = "True" ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "今日（$TODAY）は公開済み、または停止中のため何もしません"; fi
+          fi
+
   publish:
+    needs: check
+    if: needs.check.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     services:
@@ -117,12 +143,13 @@ jobs:
         if: success() && inputs.preview != 'true'
         env:
           S: ${{ steps.snap.outputs.season }}
+          NEXT: ${{ inputs.season == '' && '1' || '0' }}   # 季を指定しない実行（＝次の季を出す）のとき、公開日を記録する
         run: |
           git config user.name "mahjong-league-bot"
           git config user.email "actions@users.noreply.github.com"
           for attempt in 1 2 3 4; do
             git fetch -q origin main && git reset -q --hard origin/main
-            python3 -c "import json,sys; p='publish/state.json'; d=json.load(open(p)); d['published_season']=int(sys.argv[1]); d.pop('paused', None); json.dump(d, open(p,'w'), ensure_ascii=False, indent=2); open(p,'a').write('\n')" "$S"
+            python3 -c "import json,sys; p='publish/state.json'; d=json.load(open(p)); d['published_season']=int(sys.argv[1]); d.pop('paused', None); (sys.argv[2] == '1') and d.__setitem__('published_date', sys.argv[3]); json.dump(d, open(p,'w'), ensure_ascii=False, indent=2); open(p,'a').write('\n')" "$S" "$NEXT" "$(TZ=Asia/Tokyo date +%F)"
             git add publish/state.json
             git diff --staged --quiet && break
             git commit -q -m "Publish season ${S} [skip ci]"
