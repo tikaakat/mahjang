@@ -23,5 +23,7 @@
   "r2_buckets": [
     { "binding": "KIFU", "bucket_name": "mahjong-kifu" }
   ],
+  // 定時公開の起動：日本時間 7:00（UTC 22:00）。取りこぼし対策に 7:30 にもう一度（公開済みなら何もしない）
+  "triggers": { "crons": ["0 22 * * *", "30 22 * * *"] },
   "observability": { "enabled": true }
 }

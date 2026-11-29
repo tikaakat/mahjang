@@ -23,6 +23,10 @@ on:
         description: "公開する季（省略時は published_season+1）"
         required: false
         default: ""
+      scheduled:
+        description: "（Cloudflare のタイマー用）trueなら、その日公開済みのときは何もしない"
+        required: false
+        default: "false"
       preview:
         description: "trueにすると、本番は変えず確認用のURLにだけ上げる（記録は触らない）"
         required: false
@@ -48,7 +52,7 @@ jobs:
           ref: main
       - id: c
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.scheduled }}" = "true" ]; then
             TODAY=$(TZ=Asia/Tokyo date +%F)
             DONE=$(python3 -c "import json; print(json.load(open('publish/state.json')).get('published_date', ''))")
             PAUSED=$(python3 -c "import json; print(json.load(open('publish/state.json')).get('paused', False))")
@@ -75,6 +79,7 @@ jobs:
       DB_NAME: mahjong
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: 0d39c3fe24ce0801cbc20728720e2063
+      GH_DISPATCH_TOKEN: ${{ secrets.GH_DISPATCH_TOKEN }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -86,7 +91,7 @@ jobs:
           node-version: "22"
 
       - name: 公開時刻（7:00 JST）まで待つ
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' || inputs.scheduled == 'true'
         run: |
           RELEASE_AT=$(TZ=Asia/Tokyo date -d "$(TZ=Asia/Tokyo date +%F) 07:00" +%s)
           W=$((RELEASE_AT - $(date +%s)))
@@ -137,6 +142,10 @@ jobs:
             npx -y wrangler@4.161.0 versions upload --preview-alias preview
           else
             npx -y wrangler@4.161.0 deploy
+            # 定時公開のタイマー（Worker）が GitHub を呼ぶためのトークンを渡す（登録されていれば）
+            if [ -n "${GH_DISPATCH_TOKEN:-}" ]; then
+              printf '%s' "$GH_DISPATCH_TOKEN" | npx -y wrangler@4.161.0 secret put GITHUB_DISPATCH_TOKEN
+            fi
           fi
 
       - name: 公開済みの季を記録

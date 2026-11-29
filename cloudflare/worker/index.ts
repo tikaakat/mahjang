@@ -7,6 +7,7 @@ interface Env {
   ASSETS: { fetch(req: Request | string): Promise<Response> };
   KIFU: any; // R2Bucket
   DB: any; // D1Database
+  GITHUB_DISPATCH_TOKEN?: string; // 公開ワークフローを起動するための GitHub のトークン（Actions の読み書き権限）
 }
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
@@ -51,7 +52,22 @@ async function kifu(url: URL, env: Env): Promise<Response> {
   return new Response(obj.body, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=3600" } });
 }
 
+// 定時公開の起動。GitHub の定期実行は数時間遅れることがあるため、Cloudflare のタイマーから確実に起動する。
+// その日すでに公開済みなら、公開ワークフロー側の check ジョブが何もしない
+async function dispatchPublish(env: Env): Promise<void> {
+  if (!env.GITHUB_DISPATCH_TOKEN) { console.error("GITHUB_DISPATCH_TOKEN が未設定です"); return; }
+  const r = await fetch("https://api.github.com/repos/tikaakat/mahjang/actions/workflows/publish.yml/dispatches", {
+    method: "POST",
+    headers: { authorization: `Bearer ${env.GITHUB_DISPATCH_TOKEN}`, accept: "application/vnd.github+json", "user-agent": "mahjong-league-timer", "x-github-api-version": "2022-11-28" },
+    body: JSON.stringify({ ref: "main", inputs: { scheduled: "true" } }),
+  });
+  console.log("publish dispatch:", r.status);
+}
+
 export default {
+  async scheduled(_event: unknown, env: Env, ctx: { waitUntil(p: Promise<unknown>): void }): Promise<void> {
+    ctx.waitUntil(dispatchPublish(env));
+  },
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
     if (url.pathname === "/api/stats.php") return stats(url, env);
